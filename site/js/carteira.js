@@ -602,8 +602,14 @@ async function processar(texto, palco) {
     return {
       ...dadosDoLote(lote),
       taxa: pos.taxa, quantidade: q, original: lote.original, aplicado: pu * q,
-      curva: serie.curvaCaixa[n] * q, mercado: serie.mercadoCaixa[n] * q,
-      agio: serie.agio[n] * q, agioPct: serie.agioPct[n],
+      // Curva e mercado só dos títulos que ainda estão na carteira, como no
+      // extrato; o que eles já pagaram (cupons, parcelas) fica em `recebido`.
+      // O ágio é o mesmo nas duas leituras, porque o recebido entra igual nos
+      // dois lados.
+      curva: serie.puCurva[n] * q, mercado: serie.puMercado[n] * q,
+      recebido: serie.recebido[n] * q,
+      agio: serie.agio[n] * q,
+      agioPct: serie.puCurva[n] ? serie.agio[n] / serie.puCurva[n] * 100 : NaN,
       vnaHoje: serie.vna[n],
     };
   });
@@ -631,7 +637,11 @@ async function processar(texto, palco) {
   const totAplicado = somar("aplicado");
   const totCurva = somar("curva");
   const totMercado = somar("mercado");
+  const totRecebido = somar("recebido");
   const totAgio = totMercado - totCurva;
+  // Rendimento sobre o aplicado conta o que já foi pago; sem isso, título com
+  // cupom pareceria render menos do que rende.
+  const rende = (v) => pct(((v + totRecebido) / totAplicado - 1) * 100);
 
   saida.innerHTML = `
     ${avisos(problemas)}
@@ -641,15 +651,21 @@ async function processar(texto, palco) {
       <dl class="cifras">
         <div><dt>Aplicado</dt><dd>${brl(totAplicado)}</dd></div>
         <div><dt>Na curva</dt><dd>${brl(totCurva)}</dd>
-          <span class="delta ${totCurva >= totAplicado ? "sobe" : "desce"}">
-            ${pct((totCurva / totAplicado - 1) * 100)}</span></div>
+          <span class="delta ${totCurva + totRecebido >= totAplicado ? "sobe" : "desce"}">
+            ${rende(totCurva)}${totRecebido ? " com o recebido" : ""}</span></div>
         <div><dt>A mercado</dt><dd>${brl(totMercado)}</dd>
-          <span class="delta ${totMercado >= totAplicado ? "sobe" : "desce"}">
-            ${pct((totMercado / totAplicado - 1) * 100)}</span></div>
+          <span class="delta ${totMercado + totRecebido >= totAplicado ? "sobe" : "desce"}">
+            ${rende(totMercado)}${totRecebido ? " com o recebido" : ""}</span></div>
+        ${totRecebido ? `<div><dt>Já recebido</dt><dd>${brl(totRecebido)}</dd>
+          <span class="delta">cupons e parcelas desde a compra</span></div>` : ""}
         <div><dt>Ágio sobre a curva</dt><dd>${brl(totAgio)}</dd>
           <span class="delta ${totAgio >= 0 ? "sobe" : "desce"}">
             ${pct((totMercado / totCurva - 1) * 100)}</span></div>
       </dl>
+      ${totRecebido ? `<p class="nota" style="margin-top:.6rem">Na curva e A mercado
+        são o valor dos títulos que ainda estão na carteira, como no extrato do
+        Tesouro. O que eles já pagaram em cupons e parcelas desde cada compra está
+        em Já recebido, sem rendimento depois do pagamento.</p>` : ""}
     </section>
 
     ${secaoSaldo(lotes)}
@@ -672,7 +688,9 @@ async function processar(texto, palco) {
         cada dia útil. Uma compra feita dentro do período entra na soma a partir
         do dia dela, o que dá um degrau nas duas linhas e no ágio em %, porque a
         base cresce. O ágio em reais quase não se mexe nesse dia — a compra nova
-        nasce com ágio perto de zero —, e por isso é ele que vai no gráfico.</p>
+        nasce com ágio perto de zero —, e por isso é ele que vai no gráfico.
+        As duas linhas somam o que os títulos já pagaram, para não cair a cada
+        cupom; por isso terminam acima do consolidado, pelo valor de Já recebido.</p>
     </section>
 
     <section class="secao">
@@ -1109,26 +1127,26 @@ function tabela(linhas) {
   return `<table class="tabela"><thead><tr>
       <th>Título</th><th>Vencimento</th><th>Compra</th><th>Taxa</th>
       <th>Qtd.</th><th>Aplicado</th><th>Na curva</th><th>A mercado</th>
-      <th>Ágio</th><th>Ágio %</th>
+      <th>Já recebido</th><th>Ágio</th><th>Ágio %</th>
     </tr></thead><tbody>${linhas.map((l) => `<tr>
       <td>${l.titulo}</td><td>${data(l.vencimento)}</td><td>${data(l.compra)}</td>
       <td>${num(l.taxa, 2)}</td><td>${num(l.quantidade, 4)}${
         l.original - l.quantidade > 1e-9
           ? ` <span class="nota">de ${num(l.original, 4)}</span>` : ""}</td>
       <td>${brl(l.aplicado)}</td><td>${brl(l.curva)}</td><td>${brl(l.mercado)}</td>
-      <td>${brl(l.agio)}</td><td>${pct(l.agioPct)}</td>
+      <td>${l.recebido ? brl(l.recebido) : "—"}</td><td>${brl(l.agio)}</td><td>${pct(l.agioPct)}</td>
     </tr>`).join("")}</tbody></table>`;
 }
 
 function baixarCsv(linhas) {
   const cab = ["titulo", "vencimento", "compra", "taxa", "quantidade",
-               "aplicado", "na_curva", "a_mercado", "agio", "agio_pct"];
+               "aplicado", "na_curva", "a_mercado", "agio", "agio_pct", "ja_recebido"];
   const br = (v) => String(v).replace(".", ",");
   const corpo = linhas.map((l) => [
     l.titulo, data(l.vencimento), data(l.compra), br(l.taxa.toFixed(2)),
     br(l.quantidade.toFixed(4)), br(l.aplicado.toFixed(2)),
     br(l.curva.toFixed(2)), br(l.mercado.toFixed(2)),
-    br(l.agio.toFixed(2)), br(l.agioPct.toFixed(2)),
+    br(l.agio.toFixed(2)), br(l.agioPct.toFixed(2)), br(l.recebido.toFixed(2)),
   ].join(";"));
   const url = URL.createObjectURL(new Blob(
     ["﻿" + [cab.join(";"), ...corpo].join("\n")],
